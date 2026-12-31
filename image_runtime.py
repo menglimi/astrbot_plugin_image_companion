@@ -17131,6 +17131,10 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
         safe_task_id = quote(str(task_id or "").strip(), safe="")
         return f"{root}/tasks/{safe_task_id}" if root and safe_task_id else ""
 
+    @staticmethod
+    def _poll_status_is_permanent_failure(status: int) -> bool:
+        return 400 <= status < 500 and status not in {408, 429}
+
     def _doubao_api_root(self) -> str:
         base = self._normalized_external_image_api_base_url(platform="doubao").rstrip("/")
         if not base:
@@ -18360,31 +18364,43 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
                         "Authorization": f"Bearer {self.external_image_api_key}",
                         **self._external_image_custom_headers(),
                     }
-                    async with session.get(task_endpoint, headers=task_headers) as response:
-                        text = await response.text()
-                        self._append_photo_generation_http_exchange(
-                            method="GET",
-                            endpoint=task_endpoint,
-                            request_headers=task_headers,
-                            response_status=response.status,
-                            response_headers=dict(response.headers),
-                            response_body=text,
-                            stage="http_poll",
-                            task_id=task_id,
-                            poll=True,
-                            session_key=session_key,
-                            backend="bailian",
-                            model=self.external_image_api_model,
-                        )
+                    try:
+                        async with session.get(task_endpoint, headers=task_headers) as response:
+                            text = await response.text()
+                            self._append_photo_generation_http_exchange(
+                                method="GET",
+                                endpoint=task_endpoint,
+                                request_headers=task_headers,
+                                response_status=response.status,
+                                response_headers=dict(response.headers),
+                                response_body=text,
+                                stage="http_poll",
+                                task_id=task_id,
+                                poll=True,
+                                session_key=session_key,
+                                backend="bailian",
+                                model=self.external_image_api_model,
+                            )
+                            logger.info(
+                                "[PrivateCompanion] 百炼任务查询响应: status=%s task=%s chars=%s preview=%s",
+                                response.status,
+                                _single_line(task_id, 80),
+                                len(text or ""),
+                                self._external_image_diagnostic_text(text, 220),
+                            )
+                            if response.status >= 400:
+                                if self._poll_status_is_permanent_failure(response.status):
+                                    return "", f"百炼任务查询 HTTP {response.status}: {self._external_image_diagnostic_text(text, 180)}"
+                                await asyncio.sleep(2)
+                                continue
+                    except Exception as poll_error:
                         logger.info(
-                            "[PrivateCompanion] 百炼任务查询响应: status=%s task=%s chars=%s preview=%s",
-                            response.status,
+                            "[PrivateCompanion] 百炼任务查询异常，重试: task=%s error=%s",
                             _single_line(task_id, 80),
-                            len(text or ""),
-                            self._external_image_diagnostic_text(text, 220),
+                            self._external_image_diagnostic_text(poll_error, 180),
                         )
-                        if response.status >= 400:
-                            return "", f"百炼任务查询 HTTP {response.status}: {self._external_image_diagnostic_text(text, 180)}"
+                        await asyncio.sleep(2)
+                        continue
                     data = self._extract_json_payload(text) if text else {}
                     if not isinstance(data, dict):
                         await asyncio.sleep(2)
@@ -18548,31 +18564,43 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
                 while True:
                     if time.monotonic() >= deadline:
                         return "", self._external_image_timeout_note(label="魔搭异步生图任务轮询")
-                    async with session.get(task_endpoint, headers=headers) as response:
-                        poll_text = await response.text()
-                        self._append_photo_generation_http_exchange(
-                            method="GET",
-                            endpoint=task_endpoint,
-                            request_headers=headers,
-                            response_status=response.status,
-                            response_headers=dict(response.headers),
-                            response_body=poll_text,
-                            stage="http_poll",
-                            task_id=task_id,
-                            poll=True,
-                            session_key=session_key,
-                            backend="modelscope",
-                            model=self.external_image_api_model,
-                        )
+                    try:
+                        async with session.get(task_endpoint, headers=headers) as response:
+                            poll_text = await response.text()
+                            self._append_photo_generation_http_exchange(
+                                method="GET",
+                                endpoint=task_endpoint,
+                                request_headers=headers,
+                                response_status=response.status,
+                                response_headers=dict(response.headers),
+                                response_body=poll_text,
+                                stage="http_poll",
+                                task_id=task_id,
+                                poll=True,
+                                session_key=session_key,
+                                backend="modelscope",
+                                model=self.external_image_api_model,
+                            )
+                            logger.info(
+                                "[PrivateCompanion] 魔搭任务查询响应: status=%s task=%s chars=%s preview=%s",
+                                response.status,
+                                _single_line(task_id, 80),
+                                len(poll_text or ""),
+                                self._external_image_diagnostic_text(poll_text, 220),
+                            )
+                            if response.status >= 400:
+                                if self._poll_status_is_permanent_failure(response.status):
+                                    return "", f"魔搭任务查询 HTTP {response.status}: {self._external_image_diagnostic_text(poll_text, 180)}"
+                                await asyncio.sleep(2)
+                                continue
+                    except Exception as poll_error:
                         logger.info(
-                            "[PrivateCompanion] 魔搭任务查询响应: status=%s task=%s chars=%s preview=%s",
-                            response.status,
+                            "[PrivateCompanion] 魔搭任务查询异常，重试: task=%s error=%s",
                             _single_line(task_id, 80),
-                            len(poll_text or ""),
-                            self._external_image_diagnostic_text(poll_text, 220),
+                            self._external_image_diagnostic_text(poll_error, 180),
                         )
-                        if response.status >= 400:
-                            return "", f"魔搭任务查询 HTTP {response.status}: {self._external_image_diagnostic_text(poll_text, 180)}"
+                        await asyncio.sleep(2)
+                        continue
                     poll_data = self._extract_json_payload(poll_text) if poll_text else {}
                     if not isinstance(poll_data, dict):
                         await asyncio.sleep(2)
