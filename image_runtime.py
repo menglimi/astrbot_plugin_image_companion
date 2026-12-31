@@ -268,6 +268,7 @@ _EXTERNAL_IMAGE_DOWNLOAD_RETRY_DELAY_SECONDS = 0.8
 _EXTERNAL_IMAGE_DOWNLOAD_TOTAL_TIMEOUT_SECONDS = 75.0
 _EXTERNAL_IMAGE_DOWNLOAD_ATTEMPT_TIMEOUT_SECONDS = 35.0
 _MINIMAX_REFERENCE_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+_MODELSCOPE_TASK_TYPE_IMAGE_GENERATION = "image_generation"
 
 _EXTERNAL_IMAGE_DOWNLOAD_TIMEOUT_OVERRIDE: ContextVar[float | None] = ContextVar(
     "private_companion_external_image_download_timeout_override",
@@ -18484,7 +18485,7 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
                 "Authorization": f"Bearer {self.external_image_api_key}",
                 "Content-Type": "application/json",
                 "X-ModelScope-Async-Mode": "true",
-                "X-ModelScope-Task-Type": "text-to-image-generation",
+                "X-ModelScope-Task-Type": _MODELSCOPE_TASK_TYPE_IMAGE_GENERATION,
             }
             headers.update(self._external_image_custom_headers())
             payload = {
