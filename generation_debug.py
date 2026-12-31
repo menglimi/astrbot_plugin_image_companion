@@ -65,12 +65,17 @@ _AUTH_HEADER_RE = re.compile(
     r"(?i)(?P<prefix>\bauthorization\s*:\s*)(?:bearer|basic)\s+[^\s,;\"']+"
 )
 _QUERY_SECRET_RE = re.compile(
-    r"(?i)(?P<prefix>[?&](?:api[_-]?key|access[_-]?token|auth(?:orization)?|token|secret|password)=)"
+    r"(?i)(?P<prefix>[?&](?:key|api[_-]?key|access[_-]?token|auth(?:orization)?|token|secret|password)=)"
     r"(?P<value>[^&\s]+)"
 )
 _JSON_SECRET_RE = re.compile(
     r"(?i)(?P<prefix>[\"']?(?:api[_-]?key|apikey|access[_-]?token|auth(?:orization)?|token|secret|password)[\"']?\s*:\s*[\"'])"
     r"(?P<value>.*?)(?P<suffix>[\"'])"
+)
+_JSON_BARE_KEY_RE = re.compile(
+    r"(?i)(?P<prefix>[\"']key[\"']\s*:\s*[\"'])"
+    r"(?P<value>(?:AIza[0-9A-Za-z_\-]{10,}|sk-[A-Za-z0-9_\-]{8,}|[A-Za-z0-9_\-]{24,}))"
+    r"(?P<suffix>[\"'])"
 )
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -750,7 +755,10 @@ class GenerationDebugRecorder:
         if depth > self.config.max_depth:
             return "[truncated: max_depth]"
         normalized_key = str(key or "").strip().lower().replace("-", "_")
-        if self._is_credential_key(normalized_key) and self.effective_capture_mode != "full_with_secrets":
+        if self.effective_capture_mode != "full_with_secrets" and (
+            self._is_credential_key(normalized_key)
+            or (normalized_key == "key" and isinstance(value, str) and value.strip())
+        ):
             return "***"
         if isinstance(value, Mapping):
             result: dict[str, Any] = {}
@@ -938,6 +946,10 @@ def _redact_inline_secrets(value: str) -> str:
     value = _AUTH_HEADER_RE.sub(lambda match: match.group("prefix") + "***", value)
     value = _CREDENTIAL_RE.sub(lambda match: match.group("prefix") + "***", value)
     value = _QUERY_SECRET_RE.sub(lambda match: match.group("prefix") + "***", value)
+    value = _JSON_BARE_KEY_RE.sub(
+        lambda match: match.group("prefix") + "***" + match.group("suffix"),
+        value,
+    )
     return _JSON_SECRET_RE.sub(
         lambda match: match.group("prefix") + "***" + match.group("suffix"),
         value,
