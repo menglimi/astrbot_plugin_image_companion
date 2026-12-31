@@ -216,7 +216,7 @@ class ComfyUIService:
         if not url.startswith(self.base_url + "/view?"):
             raise WorkflowError("图片地址不属于配置的 ComfyUI")
         session = await self._http()
-        async with session.get(url, allow_redirects=False) as response:
+        async with session.get(url, allow_redirects=True, max_redirects=3) as response:
             if response.status != 200:
                 raise WorkflowError(f"图片下载失败（HTTP {response.status}）")
             data = bytearray()
