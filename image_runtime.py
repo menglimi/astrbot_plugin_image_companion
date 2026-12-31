@@ -24,6 +24,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import weakref
 import zoneinfo
 from copy import deepcopy
 from dataclasses import asdict, dataclass, is_dataclass, replace
@@ -16157,9 +16158,10 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
             applied_semantic_slots: tuple[str, ...] = ()
             if isinstance(semantic_prompt_slots, Mapping) and semantic_prompt_slots:
                 try:
+                    comfy_service = await asyncio.to_thread(self._get_comfyui_public_service)
                     prepared_workflow, applied_semantic_slots, requested_semantic_slots = (
                         prepare_legacy_semantic_workflow(
-                            self._get_comfyui_public_service(),
+                            comfy_service,
                             Path(workflow_file).name,
                             semantic_prompt_slots,
                         )
@@ -16291,6 +16293,32 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
 
         return AnimaMasterAdapter(find_anima_master_plugin(self.context), event_factory, materialize)
 
+    def _cached_gc_plugin(self, state_attr: str, module_key: str, predicate) -> Any | None:
+        state = getattr(self, state_attr, None)
+        if state is None:
+            state = {"scanned": False, "ref": None}
+            setattr(self, state_attr, state)
+        ref = state["ref"]
+        if ref is not None:
+            obj = ref()
+            if obj is not None and predicate(obj):
+                return obj
+        elif state["scanned"]:
+            return None
+        found = None
+        for obj in gc.get_objects():
+            try:
+                if module_key not in str(getattr(obj.__class__, "__module__", "")):
+                    continue
+                if predicate(obj):
+                    found = obj
+                    break
+            except Exception:
+                continue
+        state["scanned"] = True
+        state["ref"] = weakref.ref(found) if found is not None else None
+        return found
+
     def _find_sdgen_plugin(self) -> Any | None:
         try:
             getter = getattr(getattr(self, "context", None), "get_registered_star", None)
@@ -16301,17 +16329,11 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
                         return plugin
         except Exception:
             pass
-        for obj in gc.get_objects():
-            try:
-                cls = obj.__class__
-                module = str(getattr(cls, "__module__", ""))
-                if "astrbot_plugin_sdgen" not in module:
-                    continue
-                if callable(getattr(obj, "_call_t2i_api", None)):
-                    return obj
-            except Exception:
-                continue
-        return None
+        return self._cached_gc_plugin(
+            "_sdgen_gc_plugin_cache",
+            "astrbot_plugin_sdgen",
+            lambda obj: callable(getattr(obj, "_call_t2i_api", None)),
+        )
 
     async def _run_sdgen_photo_generation(
         self,
@@ -16319,7 +16341,7 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
         *,
         session_key: str,
     ) -> tuple[str, str]:
-        plugin = self._find_sdgen_plugin()
+        plugin = await asyncio.to_thread(self._find_sdgen_plugin)
         if plugin is None:
             return "", "SDGen 插件不可用"
         checker = getattr(plugin, "_check_webui_available", None)
@@ -20284,16 +20306,12 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
                 service = getattr(plugin, "public_service", None)
                 if service is not None:
                     return service
-        for obj in gc.get_objects():
-            try:
-                if "astrbot_plugin_comfyui" not in str(getattr(obj.__class__, "__module__", "")):
-                    continue
-                service = getattr(obj, "public_service", None)
-                if service is not None:
-                    return service
-            except Exception:
-                continue
-        return None
+        plugin = self._cached_gc_plugin(
+            "_comfyui_gc_plugin_cache",
+            "astrbot_plugin_comfyui",
+            lambda obj: getattr(obj, "public_service", None) is not None,
+        )
+        return getattr(plugin, "public_service", None) if plugin is not None else None
 
     @staticmethod
     def _unified_scene_field(pattern: str, context: str, limit: int) -> str:
@@ -20407,7 +20425,7 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
         adapters: dict[str, Any] = {}
         if find_anima_master_plugin(getattr(self, "context", None)) is not None:
             adapters["anima_master"] = self._create_anima_master_adapter(session_key)
-        comfy_service = self._get_comfyui_public_service()
+        comfy_service = await asyncio.to_thread(self._get_comfyui_public_service)
         if comfy_service is not None:
             async def materialize(url: str, _request_id: str) -> str:
                 outcome = self._coerce_external_photo_generation_outcome(
