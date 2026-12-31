@@ -8763,7 +8763,6 @@ Output:
             prompt_text=prompt_text,
             request_text=prompt_text,
             session_key="daily_outfit",
-            image_size="1024x1024",
             allow_daily_outfit_reference=False,
             prompt_sections=prompt_sections,
         )
@@ -8874,7 +8873,7 @@ Output:
         route_key = "/".join(
             (
                 _single_line(getattr(self, "photo_generation_backend", "auto"), 40) or "auto",
-                _single_line(self._choose_photo_workflow_name("selfie"), 100) or "default",
+                _single_line(self._choose_photo_workflow_name("selfie", has_reference=False), 100) or "default",
             )
         )
         return outfit_context_fingerprint(
@@ -9620,9 +9619,9 @@ Output:
             unique.append(item)
         return _single_line(", ".join(unique), 620)
 
-    def _choose_photo_workflow_name(self, kind: str) -> str:
+    def _choose_photo_workflow_name(self, kind: str, *, has_reference: bool = False) -> str:
         normalized = str(kind or "").strip().lower()
-        if normalized in {"selfie", "portrait", "自拍", "人像", "edit", "改图", "修图", "重绘", "p图"}:
+        if has_reference and normalized in {"selfie", "portrait", "自拍", "人像", "edit", "改图", "修图", "重绘", "p图"}:
             return self.comfyui_selfie_workflow_name or self.comfyui_text2img_workflow_name
         return self.comfyui_text2img_workflow_name or self.comfyui_selfie_workflow_name
 
@@ -13028,7 +13027,10 @@ Output:
                     "",
                     f"Q5 受管参考素材未提交：电脑高负荷（{busy_state.get('reason') or '负载偏高'}）",
                 )
-            workflow_name = self._choose_photo_workflow_name(workflow_kind)
+            workflow_name = self._choose_photo_workflow_name(
+                workflow_kind,
+                has_reference=bool(structured_reference_plan.assets),
+            )
             if not workflow_name:
                 return finish(
                     "ComfyUI",
@@ -13095,17 +13097,16 @@ Output:
         # An incomplete native configuration should remain a routing hint in
         # auto mode. Let configured online/legacy backends continue instead of
         # turning an optional connection into a hard failure.
-        if preferred == "comfyui" or (
-            preferred == "auto"
-            and native_comfyui is not None
-            and self._comfyui_photo_available()
-        ):
+        if preferred == "comfyui":
             if not self._comfyui_photo_available():
                 return finish("ComfyUI", "", "ComfyUI 后端不可用或未配置")
             busy_state = self._local_photo_generation_busy_state(force_refresh=True)
             if busy_state:
                 return finish("ComfyUI", "", f"电脑高负荷,已跳过本地生图（{busy_state.get('reason') or '负载偏高'}）")
-            workflow_name = self._choose_photo_workflow_name(workflow_kind)
+            workflow_name = self._choose_photo_workflow_name(
+                workflow_kind,
+                has_reference=bool(reference_image_paths),
+            )
             if not workflow_name:
                 return finish("ComfyUI", "", f"未配置 {workflow_kind} 对应的 ComfyUI 工作流")
             image_path, note = await self._run_comfyui_photo_workflow(
@@ -13123,6 +13124,48 @@ Output:
                 note,
                 reference_submitted=bool(reference_image_paths),
             )
+        if preferred == "auto" and native_comfyui is not None:
+            if not self._comfyui_photo_available():
+                logger.info(
+                    "[PrivateCompanion] 生图后端跳过: trace=%s backend=comfyui note=%s",
+                    trace_id,
+                    "ComfyUI 后端不可用或未配置",
+                )
+            else:
+                busy_state = self._local_photo_generation_busy_state(force_refresh=True)
+                if busy_state:
+                    comfyui_note = f"电脑高负荷,已跳过本地生图（{busy_state.get('reason') or '负载偏高'}）"
+                    logger.info(
+                        "[PrivateCompanion] 生图后端跳过: trace=%s backend=comfyui note=%s",
+                        trace_id,
+                        _single_line(comfyui_note, 180),
+                    )
+                else:
+                    workflow_name = self._choose_photo_workflow_name(
+                        workflow_kind,
+                        has_reference=bool(reference_image_paths),
+                    )
+                    if workflow_name:
+                        image_path, note = await self._run_comfyui_photo_workflow(
+                            workflow_name,
+                            local_backend_prompt_text,
+                            negative_prompt_text=local_backend_negative_prompt_text,
+                            session_key=session_key,
+                            reference_image_path=reference_image_path,
+                            reference_image_paths=reference_image_paths,
+                            semantic_prompt_slots=semantic_prompt_slots,
+                        )
+                        return finish(
+                            "ComfyUI",
+                            image_path,
+                            note,
+                            reference_submitted=bool(reference_image_paths),
+                        )
+                    logger.info(
+                        "[PrivateCompanion] 生图后端跳过: trace=%s backend=comfyui note=%s",
+                        trace_id,
+                        f"未配置 {workflow_kind} 对应的 ComfyUI 工作流",
+                    )
         if preferred == "sdgen":
             if not self._sdgen_photo_available():
                 return finish("SDGen", "", "SDGen 插件不可用或未配置")
@@ -13241,7 +13284,10 @@ Output:
                 comfyui_note = f"电脑高负荷,已跳过本地生图（{busy_state.get('reason') or '负载偏高'}）"
                 logger.info("[PrivateCompanion] 生图后端跳过: trace=%s backend=comfyui note=%s", trace_id, _single_line(comfyui_note, 180))
             else:
-                workflow_name = self._choose_photo_workflow_name(workflow_kind)
+                workflow_name = self._choose_photo_workflow_name(
+                    workflow_kind,
+                    has_reference=bool(reference_image_paths),
+                )
                 if workflow_name:
                     image_path, note = await self._run_comfyui_photo_workflow(
                         workflow_name,
@@ -15459,10 +15505,10 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
         requested = max(1, _safe_int(requested_images, 1, 1))
         native = self._native_comfyui_service()
         if native is not None:
-            inspection = native.inspect_workflow(self._choose_photo_workflow_name(workflow_kind))
+            inspection = native.inspect_workflow(self._choose_photo_workflow_name(workflow_kind, has_reference=True))
             return min(requested, sum(item.get("kind") == "image" and item.get("mode") != "preserve" for item in inspection["slots"]))
         module = self._get_comfyui_module()
-        workflow_name = self._choose_photo_workflow_name(workflow_kind)
+        workflow_name = self._choose_photo_workflow_name(workflow_kind, has_reference=True)
         if module is None or not workflow_name:
             return 1
         try:
