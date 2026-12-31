@@ -936,6 +936,9 @@ class ImageCompanionPlugin(Star):
     async def terminate(self) -> None:
         global _active_plugin
         await self.persist_image_state()
+        runtime = ImageGenerationRuntime.__new__(ImageGenerationRuntime)
+        runtime._image_service = self
+        await runtime._close_external_image_download_session()
         for service in getattr(self, "_native_comfyui_services", []):
             await service.close()
         if _active_plugin is self:

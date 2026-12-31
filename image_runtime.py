@@ -17843,35 +17843,40 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
             return ""
         return proxy
 
+    def _external_image_download_session_host(self) -> Any:
+        return getattr(self, "_image_service", None) or self
+
     async def _get_external_image_download_session(self, *, use_environment_proxy: bool) -> tuple[Any, bool]:
         import aiohttp
 
-        session = getattr(self, "_external_image_download_session", None)
-        session_trust_env = getattr(self, "_external_image_download_session_trust_env", None)
+        host = self._external_image_download_session_host()
+        session = getattr(host, "_external_image_download_session", None)
+        session_trust_env = getattr(host, "_external_image_download_session_trust_env", None)
         if session is not None and not session.closed and session_trust_env == use_environment_proxy:
             return session, True
 
-        lock = getattr(self, "_external_image_download_session_lock", None)
+        lock = getattr(host, "_external_image_download_session_lock", None)
         if lock is None:
             lock = asyncio.Lock()
-            self._external_image_download_session_lock = lock
+            host._external_image_download_session_lock = lock
         async with lock:
-            session = getattr(self, "_external_image_download_session", None)
-            session_trust_env = getattr(self, "_external_image_download_session_trust_env", None)
+            session = getattr(host, "_external_image_download_session", None)
+            session_trust_env = getattr(host, "_external_image_download_session_trust_env", None)
             if session is not None and not session.closed and session_trust_env == use_environment_proxy:
                 return session, True
             if session is not None and not session.closed:
                 await session.close()
             connector = aiohttp.TCPConnector(limit=8, limit_per_host=4, ttl_dns_cache=300)
             session = aiohttp.ClientSession(connector=connector, trust_env=use_environment_proxy)
-            self._external_image_download_session = session
-            self._external_image_download_session_trust_env = use_environment_proxy
+            host._external_image_download_session = session
+            host._external_image_download_session_trust_env = use_environment_proxy
             return session, False
 
     async def _close_external_image_download_session(self) -> None:
-        session = getattr(self, "_external_image_download_session", None)
-        self._external_image_download_session = None
-        self._external_image_download_session_trust_env = None
+        host = self._external_image_download_session_host()
+        session = getattr(host, "_external_image_download_session", None)
+        host._external_image_download_session = None
+        host._external_image_download_session_trust_env = None
         if session is not None and not session.closed:
             await session.close()
 
