@@ -23,6 +23,7 @@ __all__ = [
     "analyze_indexed_reference_roles",
     "analyze_reference_intent",
     "explicitly_excludes_reference_outfit",
+    "explicitly_preserves_identity_consistency",
 ]
 
 
@@ -109,6 +110,25 @@ def explicitly_excludes_reference_outfit(request_text: Any) -> bool:
     )
 
 
+def explicitly_preserves_identity_consistency(
+    request_text: Any,
+    *,
+    has_explicit_reference: bool = False,
+) -> bool:
+    text = _text(request_text)
+    if not (
+        has_explicit_reference
+        or re.search(r"参考|图片|图(?:中|里)", text)
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?:保持|保留|维持|确保)[^，。；;]*(?:人物|身份|外观|长相|脸|发型)[^，。；;]*(?:一致|相同|不变)",
+            text,
+        )
+    )
+
+
 def analyze_indexed_reference_roles(
     request_text: Any,
     *,
@@ -185,7 +205,7 @@ def analyze_reference_intent(
         flags=re.I,
     )
     positive_role_reference = re.search(
-        r"(?:只|仅)?参考(?:这个人的|这人的|这套|这个|这张图(?:中|里|的)?|这张|图(?:中|里|的))?"
+        r"(?:只|仅)?参考(?:这个人的|这人的|这套|这个|这张图(?:中|里)?的?|这张|图(?:中|里)?的?)?"
         r"(?:人物|人|角色|脸|长相|发型|身份|衣服|服装|穿搭|衣着|造型|姿势|动作|姿态|场景|背景|地点|环境|画风|风格)",
         text,
     )
@@ -288,20 +308,27 @@ def analyze_reference_intent(
             excluded.append(role)
 
     explicit_role_patterns = (
-        ("identity", r"(?:只|仅)?参考(?:这个人的|这人的|这个|这张图(?:中|里|的)?|这张|图(?:中|里|的))?(?:人物|人|角色|脸|长相|发型|身份)"),
+        ("identity", r"(?:只|仅)?参考(?:这个人的|这人的|这个|这张图(?:中|里)?的?|这张|图(?:中|里)?的?)?(?:人物|人|角色|脸|长相|发型|身份)"),
         (
             "outfit",
-            r"(?:只|仅)?参考(?:这套|这个|这张图(?:中|里|的)?|这张|图(?:中|里|的))?(?:衣服|服装|穿搭|衣着|造型)"
+            r"(?:只|仅)?参考(?:这套|这个|这张图(?:中|里)?的?|这张|图(?:中|里)?的?)?(?:衣服|服装|穿搭|衣着|造型)"
             r"|(?:穿|照着穿|按照)(?:这个|这张|这套|图中)?(?:衣服|服装|穿搭|衣着|造型)",
         ),
-        ("pose", r"(?:只|仅)?(?:参考|照|照着|按照)(?:这个|这张图(?:中|里|的)?|这张|图(?:中|里|的))?(?:姿势|动作|姿态)"),
-        ("scene", r"(?:只|仅)?(?:参考|照|照着|按照)(?:这个|这张图(?:中|里|的)?|这张|图(?:中|里|的))?(?:场景|背景|地点|环境)"),
-        ("style", r"(?:只|仅)?参考(?:这个|这张图(?:中|里|的)?|这张|图(?:中|里|的))?(?:画风|风格|美术风格)"),
+        ("pose", r"(?:只|仅)?(?:参考|照|照着|按照)(?:这个|这张图(?:中|里)?的?|这张|图(?:中|里)?的?)?(?:姿势|动作|姿态)"),
+        ("scene", r"(?:只|仅)?(?:参考|照|照着|按照)(?:这个|这张图(?:中|里)?的?|这张|图(?:中|里)?的?)?(?:场景|背景|地点|环境)"),
+        ("style", r"(?:只|仅)?参考(?:这个|这张图(?:中|里)?的?|这张|图(?:中|里)?的?)?(?:画风|风格|美术风格)"),
     )
     for role, pattern in explicit_role_patterns:
         if re.search(pattern, text):
             requested.append(role)
     if re.search(r"按(?:照)?(?:这个|这张)?(?:人物|人|角色)", text) and "identity" not in requested:
+        requested.append("identity")
+    if (
+        explicitly_preserves_identity_consistency(
+            text, has_explicit_reference=has_explicit_reference
+        )
+        and "identity" not in requested
+    ):
         requested.append("identity")
     outfit_change = bool(
         re.search(

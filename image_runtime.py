@@ -198,6 +198,7 @@ from .photo_reference_intent import (
     analyze_indexed_reference_roles,
     analyze_reference_intent,
     explicitly_excludes_reference_outfit,
+    explicitly_preserves_identity_consistency,
 )
 from .photo_reference_selection import (
     CandidateMatch,
@@ -15089,6 +15090,27 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
             return rule_intent
         if confidence < 0.7:
             return ReferenceIntent(("identity",), (), "ambiguous", confidence, "model_conservative")
+        if (
+            mode == "new_topic"
+            and explicitly_preserves_identity_consistency(
+                request_text, has_explicit_reference=has_explicit_reference
+            )
+        ):
+            merged_excluded = tuple(rule_intent.excluded_roles)
+            merged_requested = tuple(
+                role
+                for role in dict.fromkeys(
+                    ("identity", *rule_intent.requested_roles, *requested)
+                )
+                if role not in merged_excluded
+            )
+            return ReferenceIntent(
+                merged_requested,
+                merged_excluded,
+                "ambiguous",
+                confidence,
+                "rule_override",
+            )
         return ReferenceIntent(requested or ("identity",), excluded, mode, confidence, "model")
 
     async def _select_photo_reference_plan_async(
