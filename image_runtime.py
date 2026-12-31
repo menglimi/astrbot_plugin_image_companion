@@ -188,6 +188,7 @@ from .photo_prompt_context import (
     _clip as _clip_photo_prompt_text,
     compile_local_photo_negative_prompt,
     compile_local_photo_prompt,
+    platform_prompt_char_limit,
     resolve_photo_prompt_context,
 )
 from .photo_reference_feedback import analyze_photo_reference_feedback
@@ -12406,6 +12407,7 @@ Output:
             prompt_format=prompt_format,
             workflow_kind=workflow_kind,
             reference=reference_candidate or None,
+            platform=self._resolved_external_image_api_platform(),
         )
         prompt_text = resolved_context.final_prompt
         complete_prompt_text = resolved_context.complete_prompt
@@ -19473,12 +19475,16 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
         prompt = str(prompt_text or "").strip()
         if not prompt:
             return "", "MiniMax 生图提示词为空"
-        if len(prompt) > 1500:
-            logger.info(
-                "[PrivateCompanion] MiniMax 生图提示词超过官方 1500 字符限制，按上限提交: original_chars=%s",
+        minimax_limit = platform_prompt_char_limit("minimax") or 1500
+        if len(prompt) > minimax_limit:
+            # Prompt assembly should already fit the platform limit; keep this
+            # as a final safety net only and make any hit observable in debug.
+            logger.debug(
+                "[PrivateCompanion] MiniMax 生图提示词超过官方 %s 字符限制，按上限提交: original_chars=%s",
+                minimax_limit,
                 len(prompt),
             )
-            prompt = prompt[:1500]
+            prompt = prompt[:minimax_limit]
 
         payload: dict[str, Any] = {
             "model": self.external_image_api_model,
