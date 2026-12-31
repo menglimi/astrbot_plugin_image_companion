@@ -18015,12 +18015,7 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
                         self._external_image_diagnostic_text(target, 180),
                     )
                     return "", f"下载图片过大（超过 {max_bytes // (1024 * 1024)} MB）"
-                ext = ".png"
-                if "jpeg" in content_type or "jpg" in content_type:
-                    ext = ".jpg"
-                elif "webp" in content_type:
-                    ext = ".webp"
-                output_path = self._external_generated_image_output_path(session_key=session_key, ext=ext)
+                output_path = self._external_generated_image_output_path(session_key=session_key)
                 temporary_path = output_path.with_name(f"{output_path.name}.part")
                 received_size = 0
                 with temporary_path.open("wb") as output:
@@ -18037,6 +18032,17 @@ continuity_mode 只能是 continuation、edit、new_topic、ambiguous。
                         output.write(chunk)
                 if received_size <= 0:
                     return "", "下载图片为空"
+                with temporary_path.open("rb") as probe:
+                    ext = self._external_image_extension_from_bytes(probe.read(12))
+                if not ext:
+                    logger.info(
+                        "[PrivateCompanion] 下载在线生图结果不是受支持的图片: content_type=%s bytes=%s url=%s",
+                        _single_line(content_type, 80),
+                        received_size,
+                        self._external_image_diagnostic_text(target, 180),
+                    )
+                    return "", "下载的图片数据不是受支持的 PNG、JPEG 或 WebP 图片"
+                output_path = output_path.with_suffix(ext)
                 await asyncio.to_thread(temporary_path.replace, output_path)
                 temporary_path = None
             response_body: Any = {
