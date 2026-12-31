@@ -23,7 +23,7 @@ class RolloutConfig:
     mode: str = "legacy"
     instant_rollback: bool = False
     anima_scopes: tuple[str, ...] = ("selfie",)
-    output_validation: bool = False
+    output_validation: bool = True
     allowed_reference_roots: tuple[str, ...] = ()
 
     @property
@@ -83,7 +83,7 @@ def parse_rollout_config(config: Mapping[str, Any]) -> RolloutConfig:
         mode=mode,
         instant_rollback=bool(engine.get("instant_rollback", False)),
         anima_scopes=scopes,
-        output_validation=bool(engine.get("output_validation", False)),
+        output_validation=bool(engine.get("output_validation", True)),
         allowed_reference_roots=roots,
     )
 
