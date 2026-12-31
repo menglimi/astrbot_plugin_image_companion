@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -64,8 +65,22 @@ __all__ = [
     "ResolvedPhotoPromptContext",
     "compile_local_photo_prompt",
     "compile_local_photo_negative_prompt",
+    "platform_prompt_char_limit",
     "resolve_photo_prompt_context",
 ]
+
+# Confirmed upstream request limits only. Add a platform here only when its
+# character limit is documented by the provider or enforced elsewhere in code.
+PLATFORM_PROMPT_CHAR_LIMITS: Mapping[str, int] = MappingProxyType(
+    {
+        "minimax": 1500,
+    }
+)
+
+
+def platform_prompt_char_limit(platform: Any) -> int | None:
+    key = str(platform or "").strip().lower()
+    return PLATFORM_PROMPT_CHAR_LIMITS.get(key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -634,7 +649,72 @@ def _apply_budget(
             remaining -= 1
 
 
-def _budget_sections(sections: list[PhotoPromptSection]) -> list[PhotoPromptSection]:
+_LOW_PRIORITY_PROMPT_SOURCES = frozenset(
+    {
+        "edit_contract",
+        "recent_continuity",
+        "wardrobe_decision",
+        "wardrobe_structure",
+        "reference_fallback",
+        "managed_reference",
+    }
+)
+_MEDIUM_PRIORITY_PROMPT_SOURCES = frozenset(
+    {
+        "scene_context",
+        "visual_memory",
+        "preset",
+        "composition",
+    }
+)
+_HIGH_PRIORITY_PROMPT_SOURCES = frozenset({"user_request", "fixed_prompt"})
+
+
+def _enforce_total_prompt_budget(
+    sections: list[PhotoPromptSection],
+    *,
+    max_chars: int,
+    prompt_format: str,
+) -> list[PhotoPromptSection]:
+    result = list(sections)
+    if max_chars <= 0 or len(_assemble(result, prompt_format)) <= max_chars:
+        return result
+    # Trim from lowest priority upward. Within a tier, shrink the section field
+    # that overflows before dropping it, so the assembled prompt always fits.
+    for tier in (
+        _LOW_PRIORITY_PROMPT_SOURCES,
+        _MEDIUM_PRIORITY_PROMPT_SOURCES,
+        _HIGH_PRIORITY_PROMPT_SOURCES,
+    ):
+        for index, section in enumerate(result):
+            if section.source not in tier:
+                continue
+            for field in ("positive", "negative"):
+                overflow = len(_assemble(result, prompt_format)) - max_chars
+                if overflow <= 0:
+                    return result
+                value = getattr(section, field)
+                if not value:
+                    continue
+                new_limit = max(0, len(value) - overflow)
+                clipped = (
+                    _clip(value, new_limit, preserve_tail=(field == "negative"))
+                    if new_limit > 0
+                    else ""
+                )
+                section = replace(section, **{field: clipped})
+                result[index] = section
+        if len(_assemble(result, prompt_format)) <= max_chars:
+            return result
+    return result
+
+
+def _budget_sections(
+    sections: list[PhotoPromptSection],
+    *,
+    max_chars: int | None = None,
+    prompt_format: str = "traditional",
+) -> list[PhotoPromptSection]:
     result = list(sections)
     indexes = lambda *sources: [
         index for index, section in enumerate(result) if section.source in sources
@@ -669,6 +749,12 @@ def _budget_sections(sections: list[PhotoPromptSection]) -> list[PhotoPromptSect
         230,
         field="negative",
     )
+    if max_chars is not None and max_chars > 0:
+        return _enforce_total_prompt_budget(
+            result,
+            max_chars=max_chars,
+            prompt_format=prompt_format,
+        )
     return result
 
 
@@ -988,6 +1074,8 @@ def resolve_photo_prompt_context(
     prompt_format: str,
     workflow_kind: str,
     reference: Any = None,
+    platform: str = "",
+    max_chars: int | None = None,
 ) -> ResolvedPhotoPromptContext:
     # Requests may originate from another companion package that carries the
     # same public dataclass under a different module name. Normalize by fields
@@ -1019,7 +1107,12 @@ def resolve_photo_prompt_context(
     detected.extend(section_detected)
     removed.extend(section_removed)
     complete_prompt = _assemble(sanitized, prompt_format)
-    budgeted = _budget_sections(sanitized)
+    limit = max_chars if max_chars is not None else platform_prompt_char_limit(platform)
+    budgeted = _budget_sections(
+        sanitized,
+        max_chars=limit,
+        prompt_format=prompt_format,
+    )
     residual.extend(_scan_residual_conflicts(budgeted, wardrobe))
     return ResolvedPhotoPromptContext(
         final_prompt=_assemble(budgeted, prompt_format),
